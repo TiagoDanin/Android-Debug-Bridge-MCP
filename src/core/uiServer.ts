@@ -156,6 +156,7 @@ export interface ActOptions extends AdbOptions {
 }
 
 let settledAt = 0;
+let readAt = 0;
 
 /** Whether an action since `time` already waited for the screen, so no pause is needed. */
 export function settledSince(time: number): boolean {
@@ -196,6 +197,15 @@ export async function actOnServer(action: string, options: ActOptions = {}): Pro
 }
 
 /**
+ * Call before looking at the screen without reading its elements. An action
+ * returns before a slow screen opens; a read does not, because the app only
+ * answers it once it has handled the input.
+ */
+export async function waitForLastAction(options: AdbOptions = {}): Promise<void> {
+  if (settledAt > readAt) await dumpFromServer(options);
+}
+
+/**
  * Read the screen through the resident server, starting it when needed.
  * Returns null when it is turned off or cannot run on this device, which is
  * the caller's cue to use `uiautomator dump`.
@@ -205,6 +215,7 @@ export async function dumpFromServer(options: AdbOptions = {}): Promise<string |
   if (!serial) return null;
 
   const command = `dump ${QUIET_MS} ${MAX_WAIT_MS}`;
+  readAt = Date.now();
 
   try {
     try {

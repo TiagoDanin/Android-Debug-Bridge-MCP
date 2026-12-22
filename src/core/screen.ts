@@ -6,6 +6,7 @@ import { KEY_CODES, TouchEvent, recentTouches } from './input.js';
 import { ScreenSize, screenRotation, screenSize } from './device.js';
 import { CoordinateMode, clearScreenSizeCache, resolvePoint } from './geometry.js';
 import { CompressOptions, CompressedImage, compressScreenshot } from './image.js';
+import { waitForLastAction } from './uiServer.js';
 import { safeCwd } from '../utils/cwd.js';
 
 export interface ScreenshotResult {
@@ -108,6 +109,7 @@ export async function captureScreenshot(
   options: AdbOptions = {},
   screenshotOptions: ScreenshotOptions = {}
 ): Promise<ScreenshotResult> {
+  await waitForLastAction(options);
   const buffer = adbExecOut('screencap -p', options);
 
   if (buffer.length === 0) {
