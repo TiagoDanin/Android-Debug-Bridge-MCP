@@ -207,6 +207,9 @@ public final class UiServer {
         LocalServerSocket server = new LocalServerSocket(args[0]);
         exitWhenIdle(Long.parseLong(args[1]));
 
+        // app_process has no main looper, and UiAutomation on Android 16 needs one.
+        Looper.prepareMainLooper();
+
         UiServer ui = new UiServer(connect());
 
         while (true) {
