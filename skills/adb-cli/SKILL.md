@@ -292,8 +292,8 @@ adb-agent app current
 | `ADB_PATH` | Path to the adb binary (default: `adb` from PATH) |
 | `ADB_SERIAL` | Default device for every command — serial, prefix or model |
 | `ADB_DEVICE_CACHE_MS` | How long the device list is cached (default 3000) |
-| `ADB_SETTLE_MS` | Delay after UI actions in ms (default 300) |
-| `ADB_BATCH_DELAY_MS` | Pause after each batch action in ms (default 300, `--delay` wins) |
+| `ADB_SETTLE_MS` | Fixed delay after UI actions in ms (default: wait until the screen stops changing, or 300 without the resident helper) |
+| `ADB_BATCH_DELAY_MS` | Pause after each batch action in ms (default 300, skipped after actions that already waited; `--delay` wins) |
 | `ADB_ARTIFACT_DIR` | Where screenshots/recordings are written (default cwd) |
 | `ADB_FALLBACK_CWD` | Directory to move to when the working directory is gone |
 | `ADB_SCREENSHOT_MAX_WIDTH` | Width of the returned screenshot (default 720, `0` = original) |

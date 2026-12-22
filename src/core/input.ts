@@ -3,6 +3,8 @@ import * as os from 'os';
 import * as path from 'path';
 import { AdbOptions, adbShell, selectDevice, settle, shellQuote } from './adb.js';
 import { CoordinateMode, ResolvedPoint, cachedScreenSize, resolvePoint } from './geometry.js';
+import { actOnServer } from './uiServer.js';
+import { sleep } from '../utils/sleep.js';
 
 export const KEY_CODES: Record<string, number> = {
   BACK: 4,
@@ -202,6 +204,28 @@ export interface SwipeResult {
   durationMs: number;
 }
 
+/**
+ * Send one input event and wait for the screen to settle: through the resident
+ * server when it is up, which also knows when the screen went quiet, else
+ * through `adb shell input` and a fixed pause. ADB_SETTLE_MS forces the pause.
+ */
+async function send(
+  action: string,
+  command: string,
+  options: AdbOptions,
+  { settles = true, durationMs = 0 } = {}
+): Promise<void> {
+  const fixedPause = Boolean(process.env.ADB_SETTLE_MS);
+  const served = await actOnServer(action, {
+    ...options,
+    durationMs,
+    ...(settles && !fixedPause ? {} : { graceMs: 0 }),
+  });
+
+  if (!served) adbShell(command, options);
+  if (settles && (!served || fixedPause)) await settle();
+}
+
 export async function tap(
   x: number,
   y: number,
@@ -209,9 +233,8 @@ export async function tap(
   options: AdbOptions = {}
 ): Promise<TapResult> {
   const point = resolvePoint(x, y, mode, options);
-  adbShell(`input tap ${point.x} ${point.y}`, options);
+  await send(`tap ${point.x} ${point.y}`, `input tap ${point.x} ${point.y}`, options);
   recordTouch({ kind: 'tap', x: point.x, y: point.y }, options);
-  await settle();
   return { point };
 }
 
@@ -222,10 +245,12 @@ export async function doubleTap(
   options: AdbOptions = {}
 ): Promise<TapResult> {
   const point = resolvePoint(x, y, mode, options);
-  adbShell(`input tap ${point.x} ${point.y}`, options);
-  adbShell(`input tap ${point.x} ${point.y}`, options);
+  const event = [`tap ${point.x} ${point.y}`, `input tap ${point.x} ${point.y}`] as const;
+  await send(...event, options, { settles: false });
+  // Android ignores a second tap that comes within 40ms of the first.
+  await sleep(60);
+  await send(...event, options);
   recordTouch({ kind: 'double-tap', x: point.x, y: point.y }, options);
-  await settle();
   return { point };
 }
 
@@ -237,9 +262,9 @@ export async function longPress(
   options: AdbOptions = {}
 ): Promise<SwipeResult> {
   const point = resolvePoint(x, y, mode, options);
-  adbShell(`input swipe ${point.x} ${point.y} ${point.x} ${point.y} ${durationMs}`, options);
+  const gesture = `swipe ${point.x} ${point.y} ${point.x} ${point.y} ${Math.round(durationMs)}`;
+  await send(gesture, `input ${gesture}`, options, { durationMs });
   recordTouch({ kind: 'long-press', x: point.x, y: point.y, durationMs }, options);
-  await settle();
   return { from: point, to: point, durationMs };
 }
 
@@ -254,12 +279,12 @@ export async function swipe(
 ): Promise<SwipeResult> {
   const from = resolvePoint(x1, y1, mode, options);
   const to = resolvePoint(x2, y2, mode, options);
-  adbShell(`input swipe ${from.x} ${from.y} ${to.x} ${to.y} ${durationMs}`, options);
+  const gesture = `swipe ${from.x} ${from.y} ${to.x} ${to.y} ${Math.round(durationMs)}`;
+  await send(gesture, `input ${gesture}`, options, { durationMs });
   recordTouch(
     { kind: 'swipe', x: from.x, y: from.y, to: { x: to.x, y: to.y }, durationMs },
     options
   );
-  await settle();
   return { from, to, durationMs };
 }
 
@@ -310,13 +335,14 @@ export async function inputText(
 ): Promise<{ text: string; submitted: boolean; unsupported: string[] }> {
   const unsupported = Array.from(new Set(text.split('').filter((char) => char.charCodeAt(0) > 127)));
 
-  adbShell(`input text ${shellQuote(text)}`, options);
+  await send(`text ${Buffer.from(text).toString('base64')}`, `input text ${shellQuote(text)}`, options, {
+    settles: !submit,
+  });
 
   if (submit) {
-    adbShell(`input keyevent ${KEY_CODES.ENTER}`, options);
+    await send(`key ${KEY_CODES.ENTER}`, `input keyevent ${KEY_CODES.ENTER}`, options);
   }
 
-  await settle();
   return { text, submitted: submit, unsupported };
 }
 
@@ -333,8 +359,7 @@ export async function pressKey(
     );
   }
 
-  adbShell(`input keyevent ${code}`, options);
-  await settle();
+  await send(`key ${code}`, `input keyevent ${code}`, options);
   return { key: normalized, code };
 }
 
@@ -349,8 +374,7 @@ export async function clearText(
   const deletes = Math.min(Math.max(count, 1), 500);
   const backspaces = new Array(deletes).fill(KEY_CODES.DELETE).join(' ');
 
-  adbShell(`input keyevent ${KEY_CODES.MOVE_END}`, options);
-  adbShell(`input keyevent ${backspaces}`, options);
-  await settle();
+  await send(`key ${KEY_CODES.MOVE_END}`, `input keyevent ${KEY_CODES.MOVE_END}`, options, { settles: false });
+  await send(`key ${backspaces}`, `input keyevent ${backspaces}`, options);
   return { cleared: true, deletes };
 }

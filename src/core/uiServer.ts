@@ -2,7 +2,7 @@ import { createHash } from 'crypto';
 import * as fs from 'fs';
 import * as net from 'net';
 import * as path from 'path';
-import { AdbOptions, adb, adbShell, selectDevice } from './adb.js';
+import { AdbError, AdbOptions, adb, adbShell, selectDevice } from './adb.js';
 import { sleep } from '../utils/sleep.js';
 
 /**
@@ -28,7 +28,10 @@ const MAX_WAIT_MS = 1_500;
 /** Nothing is listening on the device yet, as opposed to a server that failed. */
 class NotRunning extends Error {}
 
-/** The server is fine but could not read this particular screen. */
+/** The adb server itself did not answer, so nothing was sent to the device. */
+class Unreachable extends Error {}
+
+/** The server is fine but could not do this particular request. */
 class Unreadable extends Error {}
 
 const retryAt = new Map<string, number>();
@@ -52,7 +55,7 @@ function adbServerAddress(): { host: string; port: number } {
   };
 }
 
-function request(serial: string, command: string): Promise<string> {
+function request(serial: string, command: string, timeoutMs = REPLY_TIMEOUT_MS): Promise<string> {
   return new Promise((resolve, reject) => {
     const services = [`host:transport:${serial}`, `localabstract:${socketName()}`];
     const socket = net.connect(adbServerAddress());
@@ -61,14 +64,15 @@ function request(serial: string, command: string): Promise<string> {
 
     const fail = (error: Error) => {
       socket.destroy();
-      reject(error);
+      // Until both services accept, the command itself was never sent.
+      reject(accepted < services.length && !(error instanceof NotRunning) ? new Unreachable(error.message) : error);
     };
     const sendService = () => {
       const service = services[accepted];
       socket.write(Buffer.byteLength(service).toString(16).padStart(4, '0') + service);
     };
 
-    socket.setTimeout(REPLY_TIMEOUT_MS, () => fail(new Error('the UI server did not answer')));
+    socket.setTimeout(timeoutMs, () => fail(new Error('the UI server did not answer')));
     socket.on('error', fail);
     socket.on('connect', sendService);
     socket.on('data', (chunk) => {
@@ -131,16 +135,74 @@ async function start(serial: string, command: string): Promise<string> {
   }
 }
 
+/** The device to reach the server on, or undefined when it is off or failed recently. */
+function serverDevice(options: AdbOptions): string | undefined {
+  if (/^(off|false|0)$/i.test(process.env.ADB_UI_SERVER ?? '')) return undefined;
+
+  const serial = selectDevice(options.device)?.serial;
+  return serial && Date.now() >= (retryAt.get(serial) ?? 0) ? serial : undefined;
+}
+
+/** How long to wait for the screen to react to an action before deciding it will not. */
+const GRACE_MS = 300;
+/** Shorter than MAX_WAIT_MS: a screen that keeps moving is waited for again when it is read. */
+const MAX_SETTLE_MS = 600;
+
+export interface ActOptions extends AdbOptions {
+  /** 0 returns as soon as the input is delivered. */
+  graceMs?: number;
+  /** How long the action itself takes, e.g. a long press. */
+  durationMs?: number;
+}
+
+let settledAt = 0;
+
+/** Whether an action since `time` already waited for the screen, so no pause is needed. */
+export function settledSince(time: number): boolean {
+  return settledAt >= time;
+}
+
+/**
+ * Run an action (see UiServer.java for the grammar) and wait until the screen
+ * reacted and went quiet. Returns false when nothing was sent and the caller
+ * should go through `adb shell` instead. It never starts the server: that costs
+ * more than it saves on a lone action, and the first screen read does it.
+ */
+export async function actOnServer(action: string, options: ActOptions = {}): Promise<boolean> {
+  const serial = serverDevice(options);
+  if (!serial) return false;
+
+  const { graceMs = GRACE_MS, durationMs = 0 } = options;
+
+  try {
+    await request(
+      serial,
+      `act ${graceMs} ${QUIET_MS} ${MAX_SETTLE_MS} ${action}`,
+      REPLY_TIMEOUT_MS + durationMs
+    );
+  } catch (error) {
+    if (error instanceof NotRunning || error instanceof Unreachable) return false;
+    if (error instanceof Unreadable && error.message.startsWith('refused')) return false;
+
+    // Repeating it through adb could tap twice.
+    throw new AdbError(
+      `The action may not have completed, check the screen before retrying: ${error instanceof Error ? error.message : error}`,
+      ['act', action]
+    );
+  }
+
+  if (graceMs > 0) settledAt = Date.now();
+  return true;
+}
+
 /**
  * Read the screen through the resident server, starting it when needed.
  * Returns null when it is turned off or cannot run on this device, which is
  * the caller's cue to use `uiautomator dump`.
  */
 export async function dumpFromServer(options: AdbOptions = {}): Promise<string | null> {
-  if (/^(off|false|0)$/i.test(process.env.ADB_UI_SERVER ?? '')) return null;
-
-  const serial = selectDevice(options.device)?.serial;
-  if (!serial || Date.now() < (retryAt.get(serial) ?? 0)) return null;
+  const serial = serverDevice(options);
+  if (!serial) return null;
 
   const command = `dump ${QUIET_MS} ${MAX_WAIT_MS}`;
 

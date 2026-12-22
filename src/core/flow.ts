@@ -68,7 +68,8 @@ const ACTIONS: Record<string, (argument: string, timeoutMs: number, options: Adb
     if (before !== undefined) {
       let value = await focusedText(options);
 
-      if (lostText(text, before, value)) {
+      for (let retry = 1; retry <= 3 && lostText(text, before, value); retry += 1) {
+        await sleep(200 * retry);
         if (value !== before) await clearText(undefined, options);
         await inputText(text, false, options);
         value = await focusedText(options);

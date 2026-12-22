@@ -10,7 +10,13 @@ import android.os.HandlerThread;
 import android.os.Looper;
 import android.os.Process;
 import android.os.SystemClock;
+import android.util.Base64;
 import android.view.Display;
+import android.view.InputDevice;
+import android.view.InputEvent;
+import android.view.KeyCharacterMap;
+import android.view.KeyEvent;
+import android.view.MotionEvent;
 import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
 
@@ -26,7 +32,15 @@ import java.util.concurrent.TimeoutException;
  *
  * Runs as the shell user through app_process, so nothing is installed.
  * Usage: UiServer <socket-name> <idle-exit-ms>
- * Request: "dump <quiet-ms> <max-wait-ms>\n". Reply: "OK <bytes>\n<xml>" or "ERR <message>\n".
+ *
+ * One request line per connection, answered with "OK <bytes>\n<body>" or "ERR <message>\n":
+ *   dump <quiet-ms> <max-wait-ms>
+ *   act <grace-ms> <quiet-ms> <max-wait-ms> tap <x> <y>
+ *                                           swipe <x1> <y1> <x2> <y2> <duration-ms>
+ *                                           key <code>...
+ *                                           text <base64>
+ * "act" returns once the screen reacted and went quiet, or after the grace
+ * period when nothing reacted; a grace of 0 does not wait at all. "ERR refused" means no input reached the device.
  */
 public final class UiServer {
     private static final int SHELL_UID = 2000;
@@ -37,7 +51,16 @@ public final class UiServer {
 
     private final UiAutomation automation;
 
+    /** Events that mean pixels moved. A click or focus event only echoes the input. */
+    private static final int SCREEN_CHANGES = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
+            | AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
+            | AccessibilityEvent.TYPE_WINDOWS_CHANGED
+            | AccessibilityEvent.TYPE_VIEW_SCROLLED
+            | AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED;
+
     private volatile long lastEvent;
+    private volatile long lastChange;
+    private int injected;
 
     private UiServer(UiAutomation automation) {
         this.automation = automation;
@@ -45,8 +68,115 @@ public final class UiServer {
             @Override
             public void onAccessibilityEvent(AccessibilityEvent event) {
                 lastEvent = SystemClock.uptimeMillis();
+                if ((event.getEventType() & SCREEN_CHANGES) != 0) lastChange = lastEvent;
             }
         });
+    }
+
+    private void act(String[] parts) throws Exception {
+        long started = SystemClock.uptimeMillis();
+        injected = 0;
+
+        try {
+            switch (parts[4]) {
+                case "tap":
+                    swipe(number(parts, 5), number(parts, 6), number(parts, 5), number(parts, 6), 0);
+                    break;
+                case "swipe":
+                    swipe(number(parts, 5), number(parts, 6), number(parts, 7), number(parts, 8), number(parts, 9));
+                    break;
+                case "key":
+                    for (int i = 5; i < parts.length; i++) key(number(parts, i), i == parts.length - 1);
+                    break;
+                case "text":
+                    text(new String(Base64.decode(parts[5], Base64.DEFAULT), "UTF-8"));
+                    break;
+                default:
+                    throw new IllegalArgumentException("unknown action");
+            }
+        } catch (Exception error) {
+            if (injected == 0) throw new Refused(error);
+            throw error;
+        }
+
+        settle(started, number(parts, 1), number(parts, 2), number(parts, 3));
+    }
+
+    private void settle(long started, long graceMs, long quietMs, long maxWaitMs) throws Exception {
+        if (graceMs == 0) return;
+
+        long giveUp = SystemClock.uptimeMillis() + graceMs;
+        while (lastChange < started) {
+            if (SystemClock.uptimeMillis() >= giveUp) return;
+            Thread.sleep(5);
+        }
+        try {
+            automation.waitForIdle(quietMs, maxWaitMs);
+        } catch (TimeoutException animating) {
+            // Good enough: the caller only wants the transition out of the way.
+        }
+    }
+
+    private static int number(String[] parts, int index) {
+        return Integer.parseInt(parts[index]);
+    }
+
+    private void swipe(int x1, int y1, int x2, int y2, int durationMs) throws Exception {
+        long down = SystemClock.uptimeMillis();
+        touch(down, MotionEvent.ACTION_DOWN, x1, y1);
+
+        for (long elapsed = 0; elapsed < durationMs; elapsed = SystemClock.uptimeMillis() - down) {
+            float progress = (float) elapsed / durationMs;
+            touch(down, MotionEvent.ACTION_MOVE, x1 + (x2 - x1) * progress, y1 + (y2 - y1) * progress);
+            Thread.sleep(8);
+        }
+        if (durationMs > 0) touch(down, MotionEvent.ACTION_MOVE, x2, y2);
+        touch(down, MotionEvent.ACTION_UP, x2, y2);
+    }
+
+    private void touch(long down, int action, float x, float y) {
+        float pressure = action == MotionEvent.ACTION_UP ? 0f : 1f;
+        MotionEvent event = MotionEvent.obtain(
+                down, SystemClock.uptimeMillis(), action, x, y, pressure, 1f, 0, 1f, 1f, 0, 0);
+        event.setSource(InputDevice.SOURCE_TOUCHSCREEN);
+        inject(event, action != MotionEvent.ACTION_MOVE);
+        event.recycle();
+    }
+
+    // Events are delivered in order, so waiting for the last key covers the rest.
+    private void key(int code, boolean last) {
+        long now = SystemClock.uptimeMillis();
+        for (int action : new int[] {KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP}) {
+            inject(new KeyEvent(now, SystemClock.uptimeMillis(), action, code, 0, 0,
+                    KeyCharacterMap.VIRTUAL_KEYBOARD, 0, 0, InputDevice.SOURCE_KEYBOARD),
+                    last && action == KeyEvent.ACTION_UP);
+        }
+    }
+
+    private void text(String text) {
+        KeyEvent[] events = KeyCharacterMap.load(KeyCharacterMap.VIRTUAL_KEYBOARD).getEvents(text.toCharArray());
+        if (events == null) throw new IllegalArgumentException("no keys for this text");
+        for (int i = 0; i < events.length; i++) {
+            inject(KeyEvent.changeTimeRepeat(events[i], SystemClock.uptimeMillis(), 0), i == events.length - 1);
+        }
+    }
+
+    private void inject(InputEvent event, boolean waitUntilHandled) {
+        if (!automation.injectInputEvent(event, waitUntilHandled)) {
+            throw new IllegalStateException("input was not accepted");
+        }
+        injected++;
+    }
+
+    private static final class Refused extends Exception {
+        Refused(Exception cause) {
+            super(cause);
+        }
+
+        @Override
+        public String toString() {
+            return "refused: " + getCause();
+        }
     }
 
     public static void main(String[] args) throws Exception {
@@ -123,10 +253,14 @@ public final class UiServer {
 
         try {
             String[] parts = String.valueOf(line).split(" ");
-            if (parts.length != 3 || !parts[0].equals("dump")) {
+            if (parts[0].equals("dump")) {
+                body = dump(Long.parseLong(parts[1]), Long.parseLong(parts[2])).getBytes("UTF-8");
+            } else if (parts[0].equals("act")) {
+                act(parts);
+                body = new byte[0];
+            } else {
                 throw new IllegalArgumentException("unknown request");
             }
-            body = dump(Long.parseLong(parts[1]), Long.parseLong(parts[2])).getBytes("UTF-8");
         } catch (Exception error) {
             out.write(("ERR " + String.valueOf(error).replace('\n', ' ') + "\n").getBytes("UTF-8"));
             return;

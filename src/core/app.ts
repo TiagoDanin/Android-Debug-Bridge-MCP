@@ -1,4 +1,6 @@
 import { AdbError, AdbOptions, adb, adbShell, settle, shellQuote } from './adb.js';
+import { dumpFromServer } from './uiServer.js';
+import { sleep } from '../utils/sleep.js';
 
 export interface PackageEntry {
   packageName: string;
@@ -80,6 +82,34 @@ export function resolveLaunchComponent(
   }
 }
 
+/**
+ * Run a launch command and wait until the app's own window is on screen, or for
+ * `pauseMs` when the resident server is not there to tell.
+ */
+async function launch(
+  packageName: string,
+  command: string,
+  pauseMs: number,
+  options: AdbOptions
+): Promise<string> {
+  const output = adbShell(command, options);
+  // The app may open on another package's window, e.g. a permission dialog.
+  const deadline = Date.now() + 2_500;
+
+  while (Date.now() < deadline) {
+    const xml = await dumpFromServer(options);
+
+    if (xml === null) {
+      await settle(pauseMs);
+      break;
+    }
+    if (/ package="([^"]*)"/.exec(xml)?.[1] === packageName) break;
+    await sleep(50);
+  }
+
+  return output;
+}
+
 /** Launch an app. Prefers an explicit or resolved component, falls back to monkey. */
 export async function launchApp(
   packageName: string,
@@ -88,21 +118,23 @@ export async function launchApp(
 ): Promise<LaunchResult> {
   if (activity) {
     const component = activity.includes('/') ? activity : `${packageName}/${activity}`;
-    const output = adbShell(`am start -n ${shellQuote(component)}`, options);
-    await settle(1_000);
+    const output = await launch(packageName, `am start -n ${shellQuote(component)}`, 1_000, options);
     return { packageName, component, method: 'component', output };
   }
 
   const resolved = resolveLaunchComponent(packageName, options);
 
   if (resolved) {
-    const output = adbShell(`am start -n ${shellQuote(resolved)}`, options);
-    await settle(1_000);
+    const output = await launch(packageName, `am start -n ${shellQuote(resolved)}`, 1_000, options);
     return { packageName, component: resolved, method: 'resolved', output };
   }
 
-  const output = adbShell(`monkey -p ${shellQuote(packageName)} -c android.intent.category.LAUNCHER 1`, options);
-  await settle(1_500);
+  const output = await launch(
+    packageName,
+    `monkey -p ${shellQuote(packageName)} -c android.intent.category.LAUNCHER 1`,
+    1_500,
+    options
+  );
   return { packageName, component: null, method: 'monkey', output };
 }
 

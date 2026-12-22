@@ -67,8 +67,10 @@ ENVIRONMENT
   ADB_PATH                    Path to the adb binary (default: adb from PATH)
   ADB_SERIAL                  Default device (serial, prefix or model)
   ADB_DEVICE_CACHE_MS         How long the device list is cached (default 3000)
-  ADB_SETTLE_MS               Delay after UI actions in ms (default 300)
-  ADB_BATCH_DELAY_MS          Pause between batch steps in ms (default 300)
+  ADB_SETTLE_MS               Fixed delay after UI actions in ms (default: until
+                              the screen stops changing, 300 when that is unknown)
+  ADB_BATCH_DELAY_MS          Pause between batch steps in ms (default 300, skipped
+                              after actions that already waited for the screen)
   ADB_ARTIFACT_DIR            Where artifacts are written (default cwd)
   ADB_FALLBACK_CWD            Directory to move to when the cwd is unusable
   ADB_SCREENSHOT_MAX_WIDTH    Screenshot output width (default 720, 0 = original)

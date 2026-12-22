@@ -189,7 +189,7 @@ Steps are separated by `>` or line breaks: `tap <text>`, `type <text>`, `clear`,
 
 ### Fast screen reads
 
-`uiautomator dump` takes about two seconds per call. The first screen read instead starts a small helper on the device (`android/ui-server.jar`, run with `app_process`, nothing is installed) that answers the next ones in a fraction of a second. It only accepts connections from adb and exits after two minutes without use.
+`uiautomator dump` takes about two seconds per call. The first screen read instead starts a small helper on the device (`android/ui-server.jar`, run with `app_process`, nothing is installed) that answers the next ones in a fraction of a second. While it is up, taps, gestures, keys and text go through it too, and return as soon as the screen has reacted and stopped changing instead of after a fixed pause. It only accepts connections from adb and exits after two minutes without use.
 
 Android allows one UI automation client at a time, so while the helper is alive Appium, Maestro or an instrumented test that needs that slot can fail to start. Set `ADB_UI_SERVER=off` when mixing them. If the helper cannot run on a device, reads fall back to `uiautomator dump`; `adb-agent doctor` says which one is in use.
 
@@ -285,8 +285,8 @@ See [`skills/README.md`](./skills/README.md) for details.
 | `ADB_PATH` | Path to the adb binary (default: `adb` from PATH) |
 | `ADB_SERIAL` | Default device — serial, prefix or model (also honours `ANDROID_SERIAL`) |
 | `ADB_DEVICE_CACHE_MS` | How long the device list is cached, in ms (default 3000, `0` disables) |
-| `ADB_SETTLE_MS` | Delay after UI-mutating actions in ms (default 300) |
-| `ADB_BATCH_DELAY_MS` | Pause after each batch action in ms (default 300, `--delay` overrides) |
+| `ADB_SETTLE_MS` | Fixed delay after UI-mutating actions in ms. By default taps, gestures and keys wait until the screen stops changing, and 300 ms applies when the resident helper is not running |
+| `ADB_BATCH_DELAY_MS` | Pause after each batch action in ms (default 300, skipped after actions that already waited for the screen; `--delay` overrides) |
 | `ADB_ARTIFACT_DIR` | Where screenshots and recordings are written (default cwd) |
 | `ADB_FALLBACK_CWD` | Directory to move to when the working directory is unusable |
 | `ADB_SCREENSHOT_MAX_WIDTH` | Width of the returned screenshot (default 720, `0` keeps the original) |

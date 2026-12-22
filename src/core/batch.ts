@@ -1,3 +1,4 @@
+import { settledSince } from './uiServer.js';
 import { sleep } from '../utils/sleep.js';
 
 /**
@@ -83,6 +84,8 @@ export async function runBatch<S>(
   options: BatchOptions = {}
 ): Promise<BatchOutcome> {
   const delayMs = batchDelay(options.delayMs);
+  /** Nobody asked for a specific pause, so skip it after steps that watched the screen settle. */
+  const adaptive = options.delayMs === undefined && !process.env.ADB_BATCH_DELAY_MS;
   const results: BatchStepResult[] = [];
   let failures = 0;
   /** Set by an action, consumed by the step that reads the screen after it. */
@@ -100,8 +103,9 @@ export async function runBatch<S>(
     pending = 0;
 
     try {
+      const started = Date.now();
       const execution = await runner.execute(step, index);
-      pending = execution.mutates ? delayMs : 0;
+      pending = execution.mutates && !(adaptive && settledSince(started)) ? delayMs : 0;
 
       const result: BatchStepResult = {
         index,
