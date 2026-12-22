@@ -77,6 +77,7 @@ ENVIRONMENT
   ADB_MARKER_COLOR            Screenshot marker colour as hex (default #ff2d55)
   ADB_TOUCH_HISTORY           off keeps the gesture history in memory only
   ADB_TOUCH_HISTORY_FILE      Where the gesture history is stored
+  ADB_UI_SERVER               off reads the screen with uiautomator dump (slower)
   ADB_SKILLS_DIR              Override the folder holding the SKILL.md files
 
 EXAMPLES
@@ -92,6 +93,7 @@ EXAMPLES
   ${BIN} screen shot --mark-tap --save-marked
   ${BIN} emu finger touch 1
   ${BIN} batch "app restart com.example" "ui wait Login" "ui tap Login" --json
+  ${BIN} flow 'open com.example > tap "Email" > type "a@b.co" > wait "Home"'
 
 Run \`${BIN} skills get adb-cli\` for the full agent-facing guide.`;
 }

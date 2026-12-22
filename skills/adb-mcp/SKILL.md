@@ -55,9 +55,28 @@ element first, and errors with the name of the blocker when there is none. Pass
 `force: true` to override once you know what is on top.
 
 Every input tool (`input_tap`, `input_text`, `input_scroll`, `input_keyevent`,
-`ui_tap`, …) already appends a fresh UI snapshot to its result, so you normally
-do not need a separate dump after acting. Set `ADB_AUTO_UI=false` in the server
-environment to turn that off when the extra output is not worth the tokens.
+`ui_tap`, …) already appends the new screen to its result, so you normally do
+not need a separate dump after acting. When little changed you get only the
+changes since the last snapshot (`+` new, `-` gone, `~` moved or changed), and
+"UI unchanged" means the action had no visible effect. Call `capture_ui_dump`
+when you need the whole screen again. In the server environment,
+`ADB_AUTO_UI=full` always sends the full listing and `false` sends nothing.
+
+## Known sequences: `run_flow`
+
+When you already know the steps, send them in one call instead of one tool per
+step. It is the fastest way to walk an app:
+
+```
+open com.example.app > tap "Email" > type "user@example.com" > tap "Sign in" > wait "Home"
+```
+
+`tap` and `wait` poll until the element is there (`timeout_ms`, default 10000),
+so no pauses are needed. `type` and `clear` act on the focused field, and `type`
+fails when the text did not go in. The other steps are `key <KEY>`,
+`scroll <direction>` and `sleep <ms>`. It stops at the first failure and returns
+the screen it stopped on. Use `run_batch` when the sequence needs other tools,
+such as screenshots; it also returns the screen once, at the end.
 
 ## Tools by area
 
@@ -84,6 +103,8 @@ environment to turn that off when the extra output is not worth the tokens.
 
 **Emulator console** — `emu_finger_touch`, `emu_finger_remove`, `emu_console`
 (emulators only — the virtual hardware an `adb shell` cannot reach)
+
+**Sequences** — `run_flow`, `run_batch`
 
 **Artifacts** — `create_test_folder`, `list_artifacts`
 
@@ -169,6 +190,10 @@ as small text; the default is enough to see layout, state and labels.
 - **`adb_shell` is the escape hatch.** Use a dedicated tool when one exists —
   the dedicated tools parse output into structured data, `adb_shell` does not.
 
+- **One UI automation client at a time.** Screen reads keep a helper alive on the
+  device for two minutes after the last one, which can block Appium, Maestro or
+  instrumented tests. Set `ADB_UI_SERVER=off` when mixing them.
+
 ## Setup
 
 ```bash
@@ -176,6 +201,6 @@ claude mcp add --scope project android-debug-bridge -- npx android-debug-bridge-
 ```
 
 Server environment: `ADB_PATH`, `ADB_SERIAL`, `ADB_SETTLE_MS`,
-`ADB_ARTIFACT_DIR`, `ADB_AUTO_UI`, plus `ADB_SCREENSHOT_MAX_WIDTH`,
+`ADB_ARTIFACT_DIR`, `ADB_AUTO_UI`, `ADB_UI_SERVER`, plus `ADB_SCREENSHOT_MAX_WIDTH`,
 `ADB_SCREENSHOT_QUALITY` and `ADB_SCREENSHOT_FORMAT` to change the compression
 defaults for a whole session.

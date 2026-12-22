@@ -1,3 +1,4 @@
+import { FLOW_SYNTAX } from '../core/flow.js';
 import { KEY_CODES } from '../core/input.js';
 
 const device = {
@@ -78,6 +79,7 @@ export const mutatingTools = new Set([
   'emu_finger_touch',
   'emu_finger_remove',
   'emu_console',
+  'run_flow',
 ]);
 
 export const toolDefinitions = [
@@ -141,7 +143,7 @@ export const toolDefinitions = [
   {
     name: 'capture_ui_dump',
     description:
-      'Dump the UI hierarchy of the current screen and return the parsed elements (texts, buttons, inputs, switches, scrollables) with tap coordinates',
+      'Dump the UI hierarchy of the current screen and return the parsed elements (texts, buttons, inputs, switches, scrollables) with tap coordinates. Always the full screen, while input tools may report only what changed.',
     inputSchema: objectSchema({
       ...device,
       include_raw_xml: {
@@ -188,7 +190,7 @@ export const toolDefinitions = [
         ...device,
         ...uiQuery,
         timeout_ms: { type: 'number', description: 'How long to wait in ms (default 10000)' },
-        interval_ms: { type: 'number', description: 'Polling interval in ms (default 500)' },
+        interval_ms: { type: 'number', description: 'Polling interval in ms (default 200)' },
       },
       ['query']
     ),
@@ -804,7 +806,7 @@ export const toolDefinitions = [
   {
     name: 'run_batch',
     description:
-      'Run several tools in order, in one call, pacing them the way a UI flow needs: after a step that changes the screen it waits (300ms by default) before the next one reads it. Use it for a sequence already decided — tap, wait for an element, capture — where nothing has to be judged in between; keep calling tools one at a time when the next step depends on what you see. Stops at the first failure unless continue_on_error is set, and reports every step.',
+      'Run several tools in order, in one call, pacing them the way a UI flow needs: after a step that changes the screen it waits (300ms by default) before the next one reads it. Use it for a sequence already decided — tap, wait for an element, capture — where nothing has to be judged in between; keep calling tools one at a time when the next step depends on what you see. Stops at the first failure unless continue_on_error is set, and reports every step, plus the resulting screen once at the end. For a plain tap/type/wait sequence, run_flow is shorter.',
     inputSchema: objectSchema(
       {
         ...device,
@@ -838,6 +840,25 @@ export const toolDefinitions = [
         },
       },
       ['steps']
+    ),
+  },
+  {
+    name: 'run_flow',
+    description:
+      'Fastest way to walk an app: one text script of steps that find elements by label. tap and wait poll until the element is on screen, so no pauses are needed. Stops at the first failure and returns a line per step plus the resulting screen.',
+    inputSchema: objectSchema(
+      {
+        ...device,
+        flow: {
+          type: 'string',
+          description: `Steps separated by ">" or line breaks: ${FLOW_SYNTAX}. Quote text that contains ">". Example: open com.example.app > tap "Email" > type "user@example.com" > tap "Sign in" > wait "Home"`,
+        },
+        timeout_ms: {
+          type: 'number',
+          description: 'How long each tap or wait looks for its element, in ms (default 10000)',
+        },
+      },
+      ['flow']
     ),
   },
 

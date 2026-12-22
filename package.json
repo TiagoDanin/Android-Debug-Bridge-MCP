@@ -5,7 +5,8 @@
   "main": "dist/index.js",
   "files": [
     "dist/",
-    "skills/"
+    "skills/",
+    "android/ui-server.jar"
   ],
   "repository": {
     "type": "git",
@@ -17,6 +18,8 @@
   },
   "scripts": {
     "build": "tsc",
+    "build:ui-server": "node android/build.mjs",
+    "test": "tsc && node --test",
     "dev": "tsc --watch",
     "start": "node dist/index.js",
     "cli": "node dist/cli/index.js",

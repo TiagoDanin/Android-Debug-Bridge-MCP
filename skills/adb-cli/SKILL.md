@@ -74,11 +74,25 @@ full serial, a serial prefix, a transport id or a model name, so
 | `emu` | `finger`, `send` — the emulator console, emulators only |
 | `test` | `folder`, `artifacts` |
 | `skills` | `list`, `get` |
+| `flow` | a text script of taps, typing and waits |
 | `doctor` | one-shot environment check |
 
 ## Chaining
 
-Three ways to sequence work, in increasing order of structure.
+Four ways to sequence work.
+
+**`flow`** — the shortest, for walking an app by its labels. `tap` and `wait`
+poll until the element is on screen (`--timeout <ms>`, default 10000) and `type`
+waits for a focused field, so there are no pauses to tune. It prints a line per
+step plus the final screen, and exits non-zero at the first failure:
+
+```bash
+adb-agent flow 'open com.example.app > tap "Email" > type "user@example.com" > tap "Sign in" > wait "Home"'
+```
+
+Steps are separated by `>` or line breaks: `tap`, `type`, `clear`, `key <KEY>`,
+`scroll <direction>`, `wait`, `open <package>`, `sleep <ms>`. Quote text that
+contains `>`.
 
 **Shell chaining** — stop at the first failure, because every command exits
 non-zero on error:
@@ -288,6 +302,7 @@ adb-agent app current
 | `ADB_MARKER_COLOR` | Colour of the screenshot markers as hex (default `#ff2d55`) |
 | `ADB_TOUCH_HISTORY` | `off` keeps the gesture history in memory only |
 | `ADB_TOUCH_HISTORY_FILE` | Where the gesture history is stored (default: temp folder) |
+| `ADB_UI_SERVER` | `off` reads the screen with the slower `uiautomator dump`; needed when Appium, Maestro or instrumented tests share the device |
 | `ADB_SKILLS_DIR` | Override the folder holding these SKILL.md files |
 
 ## Reading this file from the CLI

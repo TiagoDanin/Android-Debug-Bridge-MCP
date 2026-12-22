@@ -1,4 +1,5 @@
 import { AdbError, AdbOptions, adbShell, shellQuote } from './adb.js';
+import { dumpFromServer, stopUiServer } from './uiServer.js';
 import { sleep } from '../utils/sleep.js';
 import {
   ProcessedUIData,
@@ -35,8 +36,14 @@ export interface MatchedElement extends UIElement {
   score: number;
 }
 
-/** Grab the UIAutomator XML for the current screen, retrying transient failures. */
-export function dumpUIXml(attempts = 3, options: AdbOptions = {}): string {
+/**
+ * Grab the UIAutomator XML for the current screen: from the resident server
+ * when it can run, else with `uiautomator dump`, retrying transient failures.
+ */
+export async function dumpUIXml(attempts = 3, options: AdbOptions = {}): Promise<string> {
+  const served = await dumpFromServer(options);
+  if (served) return served;
+
   let lastError: unknown;
 
   for (let attempt = 1; attempt <= attempts; attempt += 1) {
@@ -54,6 +61,8 @@ export function dumpUIXml(attempts = 3, options: AdbOptions = {}): string {
       ]);
     } catch (error) {
       lastError = error;
+      // Another process may have left the server running, and it blocks this one.
+      stopUiServer(options);
     }
   }
 
@@ -64,7 +73,7 @@ export function dumpUIXml(attempts = 3, options: AdbOptions = {}): string {
 
 /** Dump and parse the current screen in one step. */
 export async function dumpUI(options: AdbOptions = {}): Promise<UIDump> {
-  const xml = dumpUIXml(3, options);
+  const xml = await dumpUIXml(3, options);
   const tree = await parseUIAutomatorXML(xml);
   return { xml, tree };
 }
@@ -170,15 +179,15 @@ export async function findOnScreen(
 export async function waitForElement(
   query: FindQuery,
   timeoutMs = 10_000,
-  intervalMs = 500,
+  intervalMs = 200,
   options: AdbOptions = {}
-): Promise<{ matches: MatchedElement[]; waitedMs: number }> {
+): Promise<{ matches: MatchedElement[]; tree: ProcessedUIData; waitedMs: number }> {
   const started = Date.now();
 
   do {
-    const { matches } = await findOnScreen(query, options);
+    const { matches, tree } = await findOnScreen(query, options);
     if (matches.length > 0) {
-      return { matches, waitedMs: Date.now() - started };
+      return { matches, tree, waitedMs: Date.now() - started };
     }
     await sleep(intervalMs);
   } while (Date.now() - started < timeoutMs);

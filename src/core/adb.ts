@@ -261,6 +261,8 @@ export function adbRaw(args: string[], options: AdbOptions = {}): Buffer {
       timeout: options.timeout ?? DEFAULT_TIMEOUT,
       maxBuffer: MAX_BUFFER,
       windowsHide: true,
+      // Captured for AdbError; by default Node would also echo it to our stderr.
+      stdio: 'pipe',
     });
   } catch (error: any) {
     if (error?.code === 'ENOENT') {

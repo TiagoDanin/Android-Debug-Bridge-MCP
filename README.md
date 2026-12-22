@@ -46,7 +46,7 @@ ok   adb          adb — Android Debug Bridge version 1.0.41
 ok   workdir      /home/tiago/project
 ok   screenshots  sharp — max width 720, format auto, quality 60
 ok   devices      2 ready, targeting emulator-5554 (Pixel_7)
-ok   uiautomator  24 elements on screen
+ok   uiautomator  24 elements on screen, read by the resident server
 ```
 
 ## CLI usage
@@ -65,7 +65,7 @@ adb-agent screen shot --test login --step 001_home
 adb-agent system logcat --package com.example.app --priority E --lines 50
 ```
 
-Groups: `device`, `ui`, `input`, `app`, `screen`, `system`, `test`, `skills`, `doctor`, plus `batch`.
+Groups: `device`, `ui`, `input`, `app`, `screen`, `system`, `test`, `skills`, `flow`, `doctor`, plus `batch`.
 Run `adb-agent <group> --help` for a group's commands.
 
 ### Several devices at once
@@ -177,6 +177,22 @@ adb-agent batch \
 
 Steps stop at the first failure unless you pass `--continue-on-error`, and can come from a file (`--file steps.txt`) or stdin (`batch -`).
 
+### Flows
+
+`flow` is the short form for walking an app: one script of steps that find elements by label. `tap` and `wait` poll until the element is on screen, and `type` waits for a focused field and checks that the text went in, so there are no pauses to tune. It prints a line per step and the final screen, and exits non-zero at the first step that fails.
+
+```bash
+adb-agent flow 'open com.example.app > tap "Email" > type "user@example.com" > tap "Sign in" > wait "Home"'
+```
+
+Steps are separated by `>` or line breaks: `tap <text>`, `type <text>`, `clear`, `key <KEY>`, `scroll <up|down|left|right>`, `wait <text>`, `open <package>`, `sleep <ms>`. Quote text that contains `>`. `--timeout <ms>` sets how long each `tap` or `wait` looks for its element (default 10000).
+
+### Fast screen reads
+
+`uiautomator dump` takes about two seconds per call. The first screen read instead starts a small helper on the device (`android/ui-server.jar`, run with `app_process`, nothing is installed) that answers the next ones in a fraction of a second. It only accepts connections from adb and exits after two minutes without use.
+
+Android allows one UI automation client at a time, so while the helper is alive Appium, Maestro or an instrumented test that needs that slot can fail to start. Set `ADB_UI_SERVER=off` when mixing them. If the helper cannot run on a device, reads fall back to `uiautomator dump`; `adb-agent doctor` says which one is in use.
+
 ### JSON contract
 
 ```json
@@ -234,7 +250,9 @@ Settings → Extensions → MCP → add a server with command `npx` and args `["
 
 ### Tools
 
-62 tools grouped by area — devices, UI, input, apps, screen, system, emulator console, artifacts. Every device-facing tool takes an optional `device` (serial, prefix, transport id or model); `list_devices` shows what is connected and which one is the default target. Input tools append a fresh UI snapshot to their result so the agent sees the new screen without a second call (disable with `ADB_AUTO_UI=false`).
+65 tools grouped by area — devices, UI, input, apps, screen, system, emulator console, artifacts. Every device-facing tool takes an optional `device` (serial, prefix, transport id or model); `list_devices` shows what is connected and which one is the default target. Input tools append the new screen to their result so the agent needs no second call: only what changed since the last snapshot when that is shorter, the full listing otherwise (`ADB_AUTO_UI=full` always sends it, `false` turns it off).
+
+`run_flow` runs a flow script (see [Flows](#flows)) and `run_batch` a list of tool calls. Both report the resulting screen once, at the end.
 
 `capture_screenshot` returns the compressed image and accepts `max_width`, `quality`, `format` and `save_compressed` when a call needs more (or less) detail than the defaults. It also draws markers: `mark_last_touch` circles the gesture just sent, `mark_last_count` the last N, and `markers` any point you name.
 
@@ -277,7 +295,8 @@ See [`skills/README.md`](./skills/README.md) for details.
 | `ADB_MARKER_COLOR` | Colour of the screenshot markers as hex (default `#ff2d55`) |
 | `ADB_TOUCH_HISTORY` | Set to `off` to keep the gesture history in memory only |
 | `ADB_TOUCH_HISTORY_FILE` | Where the gesture history is stored (default: temp folder) |
-| `ADB_AUTO_UI` | Set to `false` to stop MCP input tools appending a UI snapshot |
+| `ADB_AUTO_UI` | `false` stops MCP input tools appending the new screen, `full` always sends all of it instead of the changes |
+| `ADB_UI_SERVER` | Set to `off` to read the screen with `uiautomator dump` instead of the resident helper |
 | `ADB_SKILLS_DIR` | Override the folder holding the `SKILL.md` files |
 
 ## Troubleshooting
@@ -312,6 +331,8 @@ yarn build       # compile to dist/
 yarn dev         # watch mode
 yarn start       # run the MCP server
 yarn cli -- doctor
+yarn test        # unit tests, no device needed
+yarn build:ui-server  # rebuild android/ui-server.jar (JDK 11 to 19 and the Android SDK)
 ```
 
 ## License

@@ -1,5 +1,6 @@
 import { McpError, ErrorCode } from '@modelcontextprotocol/sdk/types.js';
-import { AdbOptions, cachedDevices, describeDevice } from '../core/adb.js';
+import { AsyncLocalStorage } from 'async_hooks';
+import { AdbOptions, cachedDevices, describeDevice, selectDevice } from '../core/adb.js';
 import { describeBatch, runBatch } from '../core/batch.js';
 import {
   appInfo,
@@ -28,6 +29,7 @@ import {
   rebootDevice,
   waitForBoot,
 } from '../core/device.js';
+import { runFlow } from '../core/flow.js';
 import { ImageFormat, describeCompression } from '../core/image.js';
 import { CoordinateMode, clearScreenSizeCache } from '../core/geometry.js';
 import {
@@ -83,6 +85,8 @@ import {
   resolveTapPoint,
   waitForElement,
 } from '../core/ui.js';
+import { diffUI } from '../core/uiDiff.js';
+import { ProcessedUIData } from '../utils/xmlParser.js';
 
 type Content = Array<Record<string, unknown>>;
 
@@ -91,7 +95,7 @@ const textBlock = (value: string) => ({ type: 'text', text: value });
 const textResult = (value: string) => ({ content: [textBlock(value)] });
 
 const dataResult = (summary: string, data: unknown) => ({
-  content: [textBlock(summary), textBlock(JSON.stringify(data, null, 2))],
+  content: [textBlock(summary), textBlock(JSON.stringify(data))],
 });
 
 const adbOptions = (args: any): AdbOptions => ({ device: args?.device });
@@ -102,19 +106,30 @@ const autoUiEnabled = (): boolean => {
   return raw !== 'false' && raw !== '0' && raw !== 'off';
 };
 
-/** UI snapshot appended to input actions so the caller sees the new screen. */
-const uiSnapshot = async (options: AdbOptions, includeRawXML: boolean): Promise<Content> => {
-  if (!autoUiEnabled()) return [];
+/** The screen each device last showed the caller — what a diff is relative to. */
+const lastSeen = new Map<string, ProcessedUIData>();
+
+/** Set while a batch runs: its steps skip their snapshot and the batch takes one at the end. */
+const insideBatch = new AsyncLocalStorage<boolean>();
+
+/**
+ * UI snapshot appended to input actions so the caller sees the new screen: only
+ * what changed since the last one, unless the full listing is about as short.
+ */
+const uiSnapshot = async (options: AdbOptions): Promise<Content> => {
+  if (!autoUiEnabled() || insideBatch.getStore()) return [];
 
   try {
-    const { xml, tree } = await dumpUI(options);
-    const blocks: Content = [textBlock(formatUI(tree))];
+    const { tree } = await dumpUI(options);
+    const device = selectDevice(options.device)?.serial ?? '';
+    const before = lastSeen.get(device);
+    lastSeen.set(device, tree);
 
-    if (includeRawXML) {
-      blocks.push(textBlock(`\n=== RAW XML UI Automator ===\n${xml}`));
-    }
+    const full = formatUI(tree);
+    if (!before || process.env.ADB_AUTO_UI?.toLowerCase() === 'full') return [textBlock(full)];
 
-    return blocks;
+    const diff = diffUI(before, tree);
+    return [textBlock(diff.length < full.length / 2 ? diff : full)];
   } catch (error) {
     return [textBlock(`UI snapshot unavailable: ${error instanceof Error ? error.message : error}`)];
   }
@@ -218,7 +233,9 @@ export const toolHandlers = {
   // ─── UI inspection ──────────────────────────────────────────────────────────
   capture_ui_dump: async (args: any) => {
     const includeRawXML = args?.include_raw_xml !== false;
-    const { xml, tree } = await dumpUI(adbOptions(args));
+    const options = adbOptions(args);
+    const { xml, tree } = await dumpUI(options);
+    lastSeen.set(selectDevice(options.device)?.serial ?? '', tree);
     const content: Content = [textBlock(formatUI(tree))];
 
     if (includeRawXML) {
@@ -266,7 +283,7 @@ export const toolHandlers = {
     }
 
     const result = await tap(plan.point.x, plan.point.y, 'pixels', options);
-    const uiContent = await uiSnapshot(options, false);
+    const uiContent = await uiSnapshot(options);
     const note =
       plan.strategy === 'offset'
         ? ', offset from a covered center'
@@ -289,7 +306,7 @@ export const toolHandlers = {
     const { matches, waitedMs } = await waitForElement(
       buildQuery(args),
       args?.timeout_ms ?? 10_000,
-      args?.interval_ms ?? 500,
+      args?.interval_ms,
       options
     );
 
@@ -310,7 +327,7 @@ export const toolHandlers = {
         textBlock(
           `Tap executed at (${result.point.x}, ${result.point.y}) [${result.point.mode} input on ${result.point.screen.width}x${result.point.screen.height}]`
         ),
-        ...(await uiSnapshot(options, false)),
+        ...(await uiSnapshot(options)),
       ],
     };
   },
@@ -323,7 +340,7 @@ export const toolHandlers = {
     return {
       content: [
         textBlock(`Double tap executed at (${result.point.x}, ${result.point.y})`),
-        ...(await uiSnapshot(options, false)),
+        ...(await uiSnapshot(options)),
       ],
     };
   },
@@ -338,7 +355,7 @@ export const toolHandlers = {
         textBlock(
           `Long press executed at (${result.from.x}, ${result.from.y}) for ${result.durationMs}ms`
         ),
-        ...(await uiSnapshot(options, false)),
+        ...(await uiSnapshot(options)),
       ],
     };
   },
@@ -359,7 +376,7 @@ export const toolHandlers = {
         textBlock(
           `Swipe executed from (${result.from.x}, ${result.from.y}) to (${result.to.x}, ${result.to.y}) in ${result.durationMs}ms`
         ),
-        ...(await uiSnapshot(options, false)),
+        ...(await uiSnapshot(options)),
       ],
     };
   },
@@ -378,7 +395,7 @@ export const toolHandlers = {
         textBlock(
           `Scroll ${direction} executed from (${result.from.x}, ${result.from.y}) to (${result.to.x}, ${result.to.y})`
         ),
-        ...(await uiSnapshot(options, false)),
+        ...(await uiSnapshot(options)),
       ],
     };
   },
@@ -395,7 +412,7 @@ export const toolHandlers = {
     return {
       content: [
         textBlock(`Text input: ${text}${result.submitted ? ' (submitted with ENTER)' : ''}${warning}`),
-        ...(await uiSnapshot(options, false)),
+        ...(await uiSnapshot(options)),
       ],
     };
   },
@@ -409,7 +426,7 @@ export const toolHandlers = {
       return {
         content: [
           textBlock(`Key event sent: ${result.key} (${result.code})`),
-          ...(await uiSnapshot(options, false)),
+          ...(await uiSnapshot(options)),
         ],
       };
     } catch (error) {
@@ -424,7 +441,7 @@ export const toolHandlers = {
     return {
       content: [
         textBlock(`Focused field cleared with ${result.deletes} backspaces`),
-        ...(await uiSnapshot(options, false)),
+        ...(await uiSnapshot(options)),
       ],
     };
   },
@@ -878,6 +895,8 @@ export const toolHandlers = {
     }
 
     const images: Array<{ index: number; block: Record<string, unknown> }> = [];
+    /** Arguments of the last step that touched the screen: whose device to show at the end. */
+    let acted: { device?: string } | undefined;
 
     const outcome = await runBatch(
       steps,
@@ -910,16 +929,21 @@ export const toolHandlers = {
           }
 
           // The batch-level device is the default; a step may still name its own.
-          const result: any = await handler({
+          const stepArgs = {
             ...(args?.device ? { device: args.device } : {}),
             ...(step.arguments ?? {}),
-          });
+          };
+          if (mutatingTools.has(name)) acted = stepArgs;
+
+          const result: any = await insideBatch.run(true, () => handler(stepArgs));
 
           const blocks: any[] = Array.isArray(result?.content) ? result.content : [];
           const text = blocks
             .filter((block) => block?.type === 'text')
             .map((block) => String(block.text))
             .join('\n');
+
+          if (result?.isError) throw new Error(text);
 
           for (const block of blocks.filter((block) => block?.type === 'image')) {
             images.push({ index, block });
@@ -947,9 +971,21 @@ export const toolHandlers = {
     return {
       content: [
         textBlock(`${describeBatch(outcome, steps.length)} (delay ${outcome.delayMs}ms)\n${report}`),
-        textBlock(JSON.stringify(outcome, null, 2)),
+        textBlock(JSON.stringify(outcome)),
         ...selected.map((entry) => entry.block),
+        ...(acted ? await uiSnapshot(adbOptions(acted)) : []),
       ],
+    };
+  },
+
+  run_flow: async (args: any) => {
+    const { flow, timeout_ms } = args as { flow?: string; timeout_ms?: number };
+    const options = adbOptions(args);
+    const { outcome, report } = await runFlow(flow ?? '', timeout_ms, options);
+
+    return {
+      ...(outcome.failed > 0 ? { isError: true } : {}),
+      content: [textBlock(report), ...(await uiSnapshot(options))],
     };
   },
 

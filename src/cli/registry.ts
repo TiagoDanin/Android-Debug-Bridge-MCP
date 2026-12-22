@@ -26,6 +26,7 @@ import {
   waitForBoot,
 } from '../core/device.js';
 import { emuConsole, fingerRemove, fingerTouch } from '../core/emulator.js';
+import { FLOW_SYNTAX, runFlow } from '../core/flow.js';
 import { CoordinateMode, clearScreenSizeCache } from '../core/geometry.js';
 import { ImageFormat, compressionDefaults, describeCompression, hasSharp } from '../core/image.js';
 import {
@@ -83,6 +84,7 @@ import {
   MatchedElement,
   FindQuery,
 } from '../core/ui.js';
+import { dumpFromServer } from '../core/uiServer.js';
 import { workingDirectoryStatus } from '../utils/cwd.js';
 import { FlagValue, flagBoolean, flagNumber, flagString, parseToggleValue } from './args.js';
 import { CommandResult } from './output.js';
@@ -397,7 +399,7 @@ export const registry: Record<string, CommandGroup> = {
         summary: 'Wait until an element appears',
         run: async (ctx) => {
           const timeout = flagNumber(ctx.flags, 'timeout') ?? 10_000;
-          const interval = flagNumber(ctx.flags, 'interval') ?? 500;
+          const interval = flagNumber(ctx.flags, 'interval');
           const { matches, waitedMs } = await waitForElement(buildQuery(ctx), timeout, interval, ctx.adb);
 
           return {
@@ -1236,6 +1238,26 @@ export const registry: Record<string, CommandGroup> = {
     },
   },
 
+  flow: {
+    summary: 'Run a text script of taps, typing and waits',
+    commands: {
+      run: {
+        usage: `flow '<step> > <step>…' [--timeout <ms>]\n                 steps: ${FLOW_SYNTAX}`,
+        summary: 'Walk the app by label, waiting for each element, and print the final screen',
+        mutates: true,
+        run: async (ctx) => {
+          const script = joinRest(ctx, 0, 'steps');
+          const { outcome, report } = await runFlow(script, flagNumber(ctx.flags, 'timeout'), ctx.adb);
+
+          if (outcome.failed > 0) throw new Error(report);
+
+          const { tree } = await dumpUI(ctx.adb);
+          return { summary: `${report}\n\n${formatUI(tree)}`, data: outcome };
+        },
+      },
+    },
+  },
+
   doctor: {
     summary: 'Check that the toolchain is usable',
     commands: {
@@ -1303,7 +1325,12 @@ export const registry: Record<string, CommandGroup> = {
           if (passed('devices')) {
             try {
               const { tree } = await dumpUI(ctx.adb);
-              checks.push({ name: 'uiautomator', ok: true, detail: `${tree.all.length} elements on screen` });
+              const fast = (await dumpFromServer(ctx.adb)) !== null;
+              checks.push({
+                name: 'uiautomator',
+                ok: true,
+                detail: `${tree.all.length} elements on screen, read ${fast ? 'by the resident server' : 'with uiautomator dump (slow: the resident server is off or cannot run here)'}`,
+              });
             } catch (error) {
               checks.push({
                 name: 'uiautomator',
