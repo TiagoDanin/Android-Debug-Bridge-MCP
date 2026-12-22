@@ -40,16 +40,18 @@ import java.util.concurrent.TimeoutException;
  *                                           key <code>...
  *                                           text <base64>
  * "act" returns once the screen reacted and went quiet, or after the grace
- * period when nothing reacted; a grace of 0 does not wait at all. "ERR refused" means no input reached the device.
+ * period when nothing reacted; a grace of 0 does not wait at all. "ERR refused"
+ * means no input reached the device.
  */
 public final class UiServer {
     private static final int SHELL_UID = 2000;
     private static final int FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES = 1;
+    /** InputManager.INJECT_INPUT_EVENT_MODE_*, hidden from the SDK. */
+    private static final int ASYNC = 0;
+    private static final int WAIT_FOR_FINISH = 2;
 
     private static volatile long lastRequest = System.currentTimeMillis();
     private static volatile boolean busy = false;
-
-    private final UiAutomation automation;
 
     /** Events that mean pixels moved. A click or focus event only echoes the input. */
     private static final int SCREEN_CHANGES = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
@@ -57,6 +59,8 @@ public final class UiServer {
             | AccessibilityEvent.TYPE_WINDOWS_CHANGED
             | AccessibilityEvent.TYPE_VIEW_SCROLLED
             | AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED;
+
+    private final UiAutomation automation;
 
     private volatile long lastEvent;
     private volatile long lastChange;
@@ -134,7 +138,7 @@ public final class UiServer {
         touch(down, MotionEvent.ACTION_UP, x2, y2);
     }
 
-    private void touch(long down, int action, float x, float y) {
+    private void touch(long down, int action, float x, float y) throws Exception {
         float pressure = action == MotionEvent.ACTION_UP ? 0f : 1f;
         MotionEvent event = MotionEvent.obtain(
                 down, SystemClock.uptimeMillis(), action, x, y, pressure, 1f, 0, 1f, 1f, 0, 0);
@@ -144,7 +148,7 @@ public final class UiServer {
     }
 
     // Events are delivered in order, so waiting for the last key covers the rest.
-    private void key(int code, boolean last) {
+    private void key(int code, boolean last) throws Exception {
         long now = SystemClock.uptimeMillis();
         for (int action : new int[] {KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP}) {
             inject(new KeyEvent(now, SystemClock.uptimeMillis(), action, code, 0, 0,
@@ -153,7 +157,7 @@ public final class UiServer {
         }
     }
 
-    private void text(String text) {
+    private void text(String text) throws Exception {
         KeyEvent[] events = KeyCharacterMap.load(KeyCharacterMap.VIRTUAL_KEYBOARD).getEvents(text.toCharArray());
         if (events == null) throw new IllegalArgumentException("no keys for this text");
         for (int i = 0; i < events.length; i++) {
@@ -161,11 +165,29 @@ public final class UiServer {
         }
     }
 
-    private void inject(InputEvent event, boolean waitUntilHandled) {
-        if (!automation.injectInputEvent(event, waitUntilHandled)) {
-            throw new IllegalStateException("input was not accepted");
-        }
+    /**
+     * UiAutomation syncs with the window manager on every event, about 50ms
+     * each: 6 seconds for 60 backspaces. Once per action is enough to aim at the
+     * right window; the rest goes the way `adb shell input` does.
+     */
+    private void inject(InputEvent event, boolean waitUntilHandled) throws Exception {
+        boolean accepted = injected == 0
+                ? automation.injectInputEvent(event, waitUntilHandled)
+                : injectDirectly(event, waitUntilHandled);
+        if (!accepted) throw new IllegalStateException("input was not accepted");
         injected++;
+    }
+
+    private static boolean injectDirectly(InputEvent event, boolean waitUntilHandled) throws Exception {
+        Class<?> manager;
+        try {
+            manager = Class.forName("android.hardware.input.InputManagerGlobal");
+        } catch (ClassNotFoundException beforeApi34) {
+            manager = Class.forName("android.hardware.input.InputManager");
+        }
+        Object instance = manager.getDeclaredMethod("getInstance").invoke(null);
+        return (Boolean) manager.getDeclaredMethod("injectInputEvent", InputEvent.class, int.class)
+                .invoke(instance, event, waitUntilHandled ? WAIT_FOR_FINISH : ASYNC);
     }
 
     private static final class Refused extends Exception {

@@ -106,6 +106,9 @@ function matchField(
 /** Rank the elements of a parsed screen against a query. */
 export function findElements(tree: ProcessedUIData, query: FindQuery): MatchedElement[] {
   const exact = query.exact === true;
+  // The package in an id is on every element: "Apps" would match all of
+  // com.google.android.apps.*. Free text sees it only when it names a full id.
+  const wholeId = Boolean(query.resourceId || query.query?.includes(':id/'));
   const candidates = tree.all.filter((element) => {
     if (query.type && element.type !== query.type) return false;
     if (query.clickableOnly && !element.clickable) return false;
@@ -128,7 +131,7 @@ export function findElements(tree: ProcessedUIData, query: FindQuery): MatchedEl
       },
       {
         field: 'resourceId',
-        value: element.resourceId,
+        value: wholeId ? element.resourceId : element.resourceId.replace(/^.*:id\//, ''),
         needle: query.resourceId ?? query.query,
         weight: 1,
       },
